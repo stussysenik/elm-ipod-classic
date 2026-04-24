@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>iPod Classic 2008 — Elm Vector Engine</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #f5f5f7;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    #app {
+      width: 100%;
+      max-width: 600px;
+      padding: 24px;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script src="dist/elm.js"></script>
+  <script>
+    // Minimal GIF encoder shim using gif.js from CDN
+    // Fallback: if library fails to load, GIF export falls back to SVG frame sequence
+    let gifLib = null;
+    const gifScript = document.createElement('script');
+    gifScript.src = 'https://cdnjs.cloudflare.com/ajax/libs/gif.js/0.2.0/gif.js';
+    gifScript.onload = function() {
+      gifLib = GIF;
+    };
+    gifScript.onerror = function() {
+      console.warn('gif.js CDN failed; GIF export will use frame sequence fallback');
+    };
+    document.head.appendChild(gifScript);
+
+    const app = Elm.Main.init({ node: document.getElementById('app') });
+
+    // Port: requestSvgString — serialize the first SVG element and trigger download
+    app.ports.requestSvgString.subscribe(function() {
+      const svg = document.querySelector('svg');
+      if (!svg) return;
+      const serializer = new XMLSerializer();
+      const svgString = serializer.serializeToString(svg);
+      const blob = new Blob([svgString], { type: 'image/svg+xml' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'ipod-classic-2008.svg';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      app.ports.svgStringReceived.send(svgString);
+    });
+
+    // Port: requestGifFrames — capture a sequence of frames over time and encode as GIF
+    let isCapturingGif = false;
+
+    app.ports.requestGifFrames.subscribe(function(payload) {
+      if (isCapturingGif) {
+        console.warn('GIF capture already in progress');
+        return;
+      }
+
+      const svg = document.querySelector('svg');
+      if (!svg) return;
+
+      isCapturingGif = true;
+
+      const canvas = document.createElement('canvas');
+      const rect = svg.getBoundingClientRect();
+      const scale = 2; // 2x for sharp output
+      canvas.width = Math.round(rect.width * scale);
+      canvas.height = Math.round(rect.height * scale);
+      const ctx = canvas.getContext('2d');
+
+      const totalFrames = Math.ceil((payload.endTime - payload.startTime) * payload.fps);
+      const delay = 1000 / payload.fps;
+      const frames = [];
+      let capturedFrames = 0;
+
+      function captureNextFrame() {
+        if (capturedFrames >= totalFrames) {
+          // All frames captured — encode
+          if (gifLib) {
+            const gif = new gifLib({
+              workers: 2,
+              quality: 10,
+              width: canvas.width,
+              height: canvas.height,
+              workerScript: 'https://cdnjs.cloudflare.com/ajax/libs/gif.js/0.2.0/gif.worker.js'
+            });
+
+            gif.on('finished', function(blob) {
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'ipod-classic-2008.gif';
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              URL.revokeObjectURL(url);
+              isCapturingGif = false;
+            });
+
+            frames.forEach(function(frameData) {
+              ctx.putImageData(frameData, 0, 0);
+              gif.addFrame(ctx, { copy: true, delay: Math.round(delay) });
+            });
+
+            gif.render();
+          } else {
+            // Fallback: download PNG frames
+            frames.forEach(function(frameData, idx) {
+              ctx.putImageData(frameData, 0, 0);
+              const pngUrl = canvas.toDataURL('image/png');
+              const a = document.createElement('a');
+              a.href = pngUrl;
+              a.download = 'ipod-frame-' + String(idx).padStart(3, '0') + '.png';
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+            });
+            isCapturingGif = false;
+          }
+          return;
+        }
+
+        const serializer = new XMLSerializer();
+        const svgStr = serializer.serializeToString(svg);
+        const blob = new Blob([svgStr], { type: 'image/svg+xml' });
+        const url = URL.createObjectURL(blob);
+
+        const img = new Image();
+        img.onload = function() {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          frames.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+          URL.revokeObjectURL(url);
+          capturedFrames++;
+          setTimeout(captureNextFrame, delay);
+        };
+        img.onerror = function() {
+          URL.revokeObjectURL(url);
+          setTimeout(captureNextFrame, delay);
+        };
+        img.src = url;
+      }
+
+      captureNextFrame();
+    });
+  </script>
+</body>
+</html>
